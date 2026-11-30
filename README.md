@@ -2,12 +2,13 @@
 
 基于 DNSHE 免费域名 API V2.0 的自动续期方案。在域名到期前 **180 天**的官方免费窗口内自动提交续期，避免免费域名过期失效，并以 `charged_amount = 0` 作为免费判据，异常扣费时明确告警。
 
-提供两种运行形态，任选其一：
+提供三种运行形态，任选其一：
 
 | 形态 | 文件 | 适用场景 |
 | --- | --- | --- |
 | Python 脚本 | `dnshe_renew.py` | 本地电脑、服务器、青龙面板定时任务 |
-| Cloudflare Workers | `worker.js` | 无服务器部署，带密码保护的网页手动续期 |
+| Cloudflare Workers（单账号） | `worker.js` | 无服务器部署，带密码保护的网页手动续期 |
+| Cloudflare Workers（多账号） | `worker_multi.js` | 一个 Worker 中依次续期多个账户，详见[多账号版说明文档](README_multi.md) |
 
 ## 项目目的
 
@@ -121,7 +122,8 @@ python dnshe_renew.py
 | 文件 | 说明 |
 | --- | --- |
 | `dnshe_renew.py` | Python 脚本版，适用于本地与青龙面板 |
-| `worker.js` | Cloudflare Workers 单文件版，含登录网页与手动续期 |
+| `worker.js` | Cloudflare Workers 单文件版（单账号），含登录网页与手动续期 |
+| `worker_multi.js` | Cloudflare Workers 多账号版，详见[多账号版说明文档](README_multi.md) |
 
 ## 免责声明
 
@@ -133,12 +135,13 @@ python dnshe_renew.py
 
 An automatic renewal solution based on the DNSHE Free Domain API V2.0. It submits renewal requests automatically within the official **180-day** free window before a domain expires, preventing free domains from lapsing. A `charged_amount = 0` response is used as the criterion for a genuinely free renewal, and any unexpected charge is reported explicitly.
 
-Two runtime options are available — choose either one:
+Three runtime options are available — choose any one:
 
 | Option | File | Use case |
 | --- | --- | --- |
 | Python script | `dnshe_renew.py` | Local machine, server, or QingLong panel scheduled tasks |
-| Cloudflare Workers | `worker.js` | Serverless deployment with a password-protected web page for manual renewal |
+| Cloudflare Workers (single account) | `worker.js` | Serverless deployment with a password-protected web page for manual renewal |
+| Cloudflare Workers (multi-account) | `worker_multi.js` | Renew multiple accounts sequentially in one Worker — see the [multi-account documentation](README_multi.md) |
 
 ## Overview
 
@@ -252,7 +255,8 @@ Visit `https://<your-worker>.<subdomain>.workers.dev` and log in with `password`
 | File | Description |
 | --- | --- |
 | `dnshe_renew.py` | Python script version, for local use and QingLong panel |
-| `worker.js` | Single-file Cloudflare Workers version, with a login page and manual renewal |
+| `worker.js` | Single-file Cloudflare Workers version (single account), with a login page and manual renewal |
+| `worker_multi.js` | Multi-account Cloudflare Workers version — see the [multi-account documentation](README_multi.md) |
 
 ## Disclaimer
 
