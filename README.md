@@ -98,10 +98,15 @@ python dnshe_renew.py
 
 访问 `https://<你的worker>.<子域>.workers.dev`，输入 `password` 登录：
 
-- **查看最近一次执行结果**：读取 KV 中的最近记录，输出首行显示 `执行时间：YYYY/M/D`（该行只在查看时生成，手动续期过程不输出）。
+- **查看最近一次执行结果**：读取 KV 中的最近记录，输出首行显示 `执行时间：YYYY/M/D HH:MM:SS`（精确到秒；该行只在查看时生成，手动续期过程不输出）。
 - **手动续期**：运行一次完整流程，通过 SSE 在下方框内逐行实时打印，完成后写入 KV。
 
-当前版本**不启用 Cron 定时触发**，续期仅由按钮手动发起。
+### 4. 配置定时自动续期
+
+1. 进入 Worker 设置 → 触发器。
+2. 找到「Cron 触发器」，点击添加 Cron 触发器。
+3. 手动选择需要执行的周期（建议每月 1 日任一时间执行一次）。
+4. 点击添加，完成定时任务配置。
 
 ## 安全说明
 
@@ -224,10 +229,15 @@ In the Cloudflare dashboard, go to "Workers & Pages > KV" and create a KV namesp
 
 Visit `https://<your-worker>.<subdomain>.workers.dev` and log in with `password`:
 
-- **View last execution result**: reads the most recent record from KV. The first line shows `执行时间：YYYY/M/D` ("Execution time: YYYY/M/D"); this line is generated only when viewing the result and is not printed during a manual renewal.
+- **View last execution result**: reads the most recent record from KV. The first line shows `执行时间：YYYY/M/D HH:MM:SS` ("Execution time: YYYY/M/D HH:MM:SS", precise to the second); this line is generated only when viewing the result and is not printed during a manual renewal.
 - **Manual renewal**: runs a full cycle and prints each line in real time via SSE in the box below, then writes the result to KV.
 
-This version does **not** enable Cron-triggered scheduling; renewal is initiated only by the button.
+### 4. Configure Scheduled Auto-Renewal
+
+1. Open the Worker settings and go to **Triggers**.
+2. Locate **Cron Triggers** and click **Add Cron Trigger**.
+3. Select the desired execution schedule (recommended: run once at any time on the 1st of each month).
+4. Click **Add** to finish the scheduled task configuration.
 
 ## Security Notes
 

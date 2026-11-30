@@ -9,16 +9,18 @@
  *   password  (Secret) — 网页登录密码
  *
  * 需在 Worker 的「设置 > 绑定 > KV 命名空间」中绑定：
- *   变量名：KV  — 一个 KV namespace，用于保存最近一次执行结果
+ *   变量名：KV  — 一个 KV namespace，用于保存最近 12 次执行结果
  *
  * 路由：
  *   GET  /              — 登录页 / 主页（取决于是否已登录）
  *   POST /api/login     — 登录校验，签发签名 Cookie
  *   POST /api/logout    — 退出登录
- *   GET  /api/last      — 读取最近一次执行结果（输出首行显示执行时间）
+ *   GET  /api/last      — 读取执行结果历史（最近 12 次，每条首行显示执行时间）
  *   POST /api/renew     — SSE 流式执行续期，逐行实时输出，完成后写入 KV
+ *   scheduled()         — Cron 触发器入口，执行同一续期流程并写入 KV
  *
  * 安全：凭据只从 env 读取，不写入页面；所有 API 均需签名 Cookie 鉴权。
+ * 时区：Cloudflare Cron 表达式按 UTC 计算；北京时间 = UTC + 8。
  */
 
 const BASE_URL = "https://api005.dnshe.com/index.php?m=domain_hub";
@@ -28,6 +30,7 @@ const MAX_PAGES = 200;
 const API_TIMEOUT_MS = 30000;
 const USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const KV_LAST_KEY = "last_result";
+const MAX_HISTORY = 12;
 const COOKIE_NAME = "dnshe_auth";
 const SESSION_TTL_SECONDS = 86400;
 
@@ -69,6 +72,14 @@ function fmtDate(value) {
   return Number(m[1]) + "/" + Number(m[2]) + "/" + Number(m[3]);
 }
 
+// 执行结果展示用：精确到秒，YYYY-MM-DD HH:MM:SS -> YYYY/M/D HH:MM:SS
+function fmtDateTime(value) {
+  const m = String(value || "").match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
+  if (!m) return fmtDate(value);
+  return Number(m[1]) + "/" + Number(m[2]) + "/" + Number(m[3]) +
+    " " + m[4] + ":" + m[5] + ":" + m[6];
+}
+
 // API 返回的时间无时区标识；Python 版按本地 GMT+8 解析。此处同样按 GMT+8 处理。
 function expiresToTs(value) {
   if (!value) return null;
@@ -101,6 +112,45 @@ function json(obj, status) {
     status: status || 200,
     headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
   });
+}
+
+// ---------- 执行结果历史（最近 MAX_HISTORY 次） ----------
+// KV 值统一存为记录数组 [{time, text, failed}, ...]，最新在前。
+// 兼容旧格式：单个对象 {time, text, failed} 视为仅有一条历史。
+
+async function readHistory(env) {
+  const raw = await env.KV.get(KV_LAST_KEY);
+  if (!raw) return [];
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch (e) {
+    return [{ time: "", text: String(raw), failed: 0 }];
+  }
+  if (Array.isArray(data)) return data.slice(0, MAX_HISTORY);
+  if (data && typeof data === "object" && (data.text !== undefined || data.time !== undefined)) {
+    return [data];
+  }
+  return [];
+}
+
+async function appendHistory(env, record) {
+  const history = await readHistory(env);
+  history.unshift(record);
+  const trimmed = history.slice(0, MAX_HISTORY);
+  await env.KV.put(KV_LAST_KEY, JSON.stringify(trimmed));
+  return trimmed.length;
+}
+
+function decorateRecord(rec) {
+  const text = String(rec.text || "");
+  const prefix = rec.time ? "执行时间：" + fmtDateTime(rec.time) + "\n" : "";
+  const display = text.indexOf("执行时间：") === 0 ? text : (prefix + text);
+  return {
+    text: display,
+    time: rec.time || "",
+    failed: rec.failed || 0,
+  };
 }
 
 // ---------- 登录鉴权（HMAC-SHA256 签名 Cookie，无状态） ----------
@@ -326,7 +376,10 @@ button.ghost{background:transparent}
 .bar{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
 .msg{color:#ff9a9a;min-height:20px;font-size:13px;margin:12px 0 0}
 .status{color:#9aa5bb;font-size:13px;min-height:20px;margin-bottom:8px}
-.out{width:100%;min-height:320px;max-height:56vh;overflow:auto;background:#0b1020;border:1px solid #263049;border-radius:9px;padding:14px;color:#cfd6e6;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px;line-height:1.7;white-space:pre-wrap;word-break:break-word;margin:0}
+.out{width:100%;min-height:320px;max-height:56vh;overflow-y:auto;overflow-x:hidden;background:#0b1020;border:1px solid #263049;border-radius:9px;padding:14px;color:#cfd6e6;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px;line-height:1.7;white-space:pre-wrap;word-break:break-word;margin:0}
+.pager{display:flex;align-items:center;justify-content:center;gap:18px;margin-top:12px}
+.pager button{padding:6px 16px;font-size:15px;line-height:1}
+.page-idx{color:#cfd6e6;font-size:14px;min-width:64px;text-align:center;font-variant-numeric:tabular-nums}
 `;
 
 function loginPage() {
@@ -338,11 +391,15 @@ btn.onclick=doLogin;pwd.addEventListener('keydown',function(e){if(e.key==='Enter
 }
 
 function mainPage() {
-  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DNSHE 续期管理</title><style>${STYLE}</style></head><body><div class="card"><h1>DNSHE 免费域名续期</h1><p class="sub">查看最近一次执行结果，或手动运行一次续期</p><div class="bar"><button id="btnLast">查看最近一次执行结果</button><button id="btnRenew" class="primary">手动续期</button><button id="btnLogout" class="ghost">退出登录</button></div><div id="status" class="status"></div><pre id="out" class="out">点击上方按钮开始...</pre></div><script>
-var out=document.getElementById('out'),status=document.getElementById('status'),btnLast=document.getElementById('btnLast'),btnRenew=document.getElementById('btnRenew');
+  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DNSHE 续期管理</title><style>${STYLE}</style></head><body><div class="card"><h1>DNSHE 免费域名续期</h1><p class="sub">查询执行结果，或手动运行一次续期</p><div class="bar"><button id="btnLast">查询执行结果</button><button id="btnRenew" class="primary">手动续期</button><button id="btnLogout" class="ghost">退出登录</button></div><div id="status" class="status"></div><pre id="out" class="out">点击上方按钮开始...</pre><div class="pager"><button id="btnPrev" disabled>&lt;</button><span id="pageIdx" class="page-idx">- / -</span><button id="btnNext" disabled>&gt;</button></div></div><script>
+var out=document.getElementById('out'),status=document.getElementById('status'),btnLast=document.getElementById('btnLast'),btnRenew=document.getElementById('btnRenew'),btnPrev=document.getElementById('btnPrev'),btnNext=document.getElementById('btnNext'),pageIdx=document.getElementById('pageIdx');
+var records=[],cur=0;
+function renderRecord(){if(!records.length){out.textContent='暂无执行记录';pageIdx.textContent='- / -';btnPrev.disabled=true;btnNext.disabled=true;return}var r=records[cur];out.textContent=r.text;out.scrollTop=0;status.textContent='执行时间：'+(r.time||'未知')+(r.failed?'（有失败项）':'');pageIdx.textContent=(cur+1)+' /'+records.length;btnPrev.disabled=(cur<=0);btnNext.disabled=(cur>=records.length-1)}
 function append(line){out.textContent+=line+'\\n';out.scrollTop=out.scrollHeight}
-btnLast.onclick=async function(){btnLast.disabled=true;out.textContent='';status.textContent='读取中...';try{var r=await fetch('/api/last');if(r.status===401){location.reload();return}var d=await r.json();if(!d.text){status.textContent='暂无执行记录';out.textContent='暂无执行记录'}else{status.textContent='最近一次执行时间：'+(d.time||'未知')+(d.failed?'（有失败项）':'');out.textContent=d.text}}catch(e){status.textContent='读取失败：'+e.message}finally{btnLast.disabled=false}};
-btnRenew.onclick=async function(){btnRenew.disabled=true;btnLast.disabled=true;out.textContent='';status.textContent='正在执行，请稍候...';try{var r=await fetch('/api/renew',{method:'POST'});if(r.status===401){location.reload();return}if(!r.ok||!r.body){status.textContent='请求失败 HTTP '+r.status;return}var reader=r.body.getReader(),decoder=new TextDecoder(),buffer='';while(true){var x=await reader.read();if(x.done)break;buffer+=decoder.decode(x.value,{stream:true});var nl;while((nl=buffer.indexOf('\\n'))>=0){var line=buffer.slice(0,nl);buffer=buffer.slice(nl+1);if(line.indexOf('data: ')===0){var text=line.slice(6);try{append(JSON.parse(text))}catch(e){append(text)}}}}status.textContent='执行完成，结果已保存'}catch(e){status.textContent='执行异常：'+e.message}finally{btnRenew.disabled=false;btnLast.disabled=false}};
+btnPrev.onclick=function(){if(cur>0){cur--;renderRecord()}};
+btnNext.onclick=function(){if(cur<records.length-1){cur++;renderRecord()}};
+btnLast.onclick=async function(){btnLast.disabled=true;out.textContent='';status.textContent='读取中...';try{var r=await fetch('/api/last');if(r.status===401){location.reload();return}var d=await r.json();if(d.error){status.textContent=d.error;records=[];cur=0;renderRecord();return}records=d.records||[];cur=0;renderRecord();if(!records.length)status.textContent='暂无执行记录'}catch(e){status.textContent='读取失败：'+e.message}finally{btnLast.disabled=false}};
+btnRenew.onclick=async function(){btnRenew.disabled=true;btnLast.disabled=true;btnPrev.disabled=true;btnNext.disabled=true;out.textContent='';status.textContent='正在执行，请稍候...';try{var r=await fetch('/api/renew',{method:'POST'});if(r.status===401){location.reload();return}if(!r.ok||!r.body){status.textContent='请求失败 HTTP '+r.status;return}var reader=r.body.getReader(),decoder=new TextDecoder(),buffer='';while(true){var x=await reader.read();if(x.done)break;buffer+=decoder.decode(x.value,{stream:true});var nl;while((nl=buffer.indexOf('\\n'))>=0){var line=buffer.slice(0,nl);buffer=buffer.slice(nl+1);if(line.indexOf('data: ')===0){var text=line.slice(6);try{append(JSON.parse(text))}catch(e){append(text)}}}}status.textContent='执行完成，结果已保存；点「查询执行结果」可查看历史'}catch(e){status.textContent='执行异常：'+e.message}finally{btnRenew.disabled=false;btnLast.disabled=false}};
 document.getElementById('btnLogout').onclick=async function(){await fetch('/api/logout',{method:'POST'});location.reload()};
 <\/script></body></html>`;
 }
@@ -379,19 +436,18 @@ export default {
       if (!authed) return json({ error: "未登录" }, 401);
       if (!env.KV) return json({ error: "未绑定 KV 命名空间（变量名需为 KV）" }, 500);
       try {
-        const raw = await env.KV.get(KV_LAST_KEY);
-        if (!raw) return json({ text: "", time: "", failed: 0 });
-        let data;
-        try {
-          data = JSON.parse(raw);
-        } catch (e) {
-          return json({ text: raw, time: "", failed: 0 });
-        }
+        const history = await readHistory(env);
         // 执行时间仅在读取 KV 展示时生成；手动续期的实时输出不含此行。
-        const text = String(data.text || "");
-        const prefix = data.time ? "执行时间：" + fmtDate(data.time) + "\n" : "";
-        const display = text.indexOf("执行时间：") === 0 ? text : (prefix + text);
-        return json({ text: display, time: data.time || "", failed: data.failed || 0 });
+        const records = history.map(decorateRecord);
+        // 兼容字段：text/time/failed 仍指向最新一次，供旧版调用方使用。
+        const latest = records[0] || { text: "", time: "", failed: 0 };
+        return json({
+          records: records,
+          total: records.length,
+          text: latest.text,
+          time: latest.time,
+          failed: latest.failed,
+        });
       } catch (e) {
         return json({ error: "读取 KV 失败: " + String(e && e.message ? e.message : e) }, 500);
       }
@@ -413,11 +469,11 @@ export default {
             const result = await executeRenewal(env, emit);
             if (env.KV) {
               const nowCst = new Date(Date.now() + 8 * 3600 * 1000).toISOString().replace("T", " ").slice(0, 19);
-              await env.KV.put(KV_LAST_KEY, JSON.stringify({
+              await appendHistory(env, {
                 time: nowCst,
                 text: collected.join("\n"),
                 failed: result.failed,
-              }));
+              });
             }
           } catch (e) {
             emit("[异常] " + String(e && e.message ? e.message : e));
@@ -443,7 +499,39 @@ export default {
 
     return new Response("Not found", { status: 404 });
   },
+
+  // Cron 触发器入口：Cloudflare 在 Cron 事件到达时调用此方法。
+  // 复用与手动续期相同的流程，并把结果写入 KV，供「查询执行结果」读取。
+  async scheduled(controller, env, ctx) {
+    const key = (env.key || "").trim();
+    const secret = (env.secret || "").trim();
+    if (!key || !secret) {
+      console.error("[Cron] 未配置 key/secret，跳过定时续期");
+      return;
+    }
+
+    const collected = [];
+    let result;
+    try {
+      result = await executeRenewal(env, (line) => collected.push(line));
+    } catch (e) {
+      console.error("[Cron] 定时续期异常: " + String(e && e.message ? e.message : e));
+      return;
+    }
+
+    if (!env.KV) {
+      console.error("[Cron] 未绑定 KV，结果未保存");
+      return;
+    }
+    const nowCst = new Date(Date.now() + 8 * 3600 * 1000).toISOString().replace("T", " ").slice(0, 19);
+    const kept = await appendHistory(env, {
+      time: nowCst,
+      text: collected.join("\n"),
+      failed: result.failed,
+    });
+    console.log("[Cron] 定时续期完成，失败 " + result.failed + " 项，结果已写入 KV（保留最近 " + kept + " 次）");
+  },
 };
 
 // 导出纯函数与流程，便于本地测试（不影响 Worker 运行）。
-export { normalizeCode, fmtDate, expiresToTs, fullDomainOf, makeToken, checkToken, executeRenewal, apiRequest, listSubdomains, renewSubdomain };
+export { normalizeCode, fmtDate, fmtDateTime, expiresToTs, fullDomainOf, makeToken, checkToken, executeRenewal, apiRequest, listSubdomains, renewSubdomain, readHistory, appendHistory, decorateRecord, MAX_HISTORY };
