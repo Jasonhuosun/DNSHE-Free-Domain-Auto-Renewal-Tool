@@ -62,16 +62,16 @@ python dnshe_renew.py --window-days 90   # 自定义续期窗口天数（默认 
 3. 运行命令按面板实际格式填写，例如：
 
 ```bash
-mise exec python@3.13.12 -- python dnshe.py
+python dnshe_renew.py
 ```
 
 ### 4. 输出示例
 
 ```
 当前共有域名：3个
-ppsd.cc.cd ------ 到期时间：2027/11/27
-workker.cc.cd ------ 到期时间：2027/11/22
-ppmp.cc.cd ------ 到期时间：2028/3/6
+**********.cc.cd ------ 到期时间：2027/11/27
+******.cc.cd ------ 到期时间：2027/11/22
+******.cc.cd ------ 到期时间：2028/3/6
 当前符合条件域名:0个
 运行完成
 ```
@@ -123,8 +123,6 @@ ppmp.cc.cd ------ 到期时间：2028/3/6
 | --- | --- |
 | `dnshe_renew.py` | Python 脚本版，适用于本地与青龙面板 |
 | `worker.js` | Cloudflare Workers 单文件版，含登录网页与手动续期 |
-| `AI_CHANGELOG.md` | 开发变更记录（含方案决策、测试结论与历史备份路径） |
-| `backups/` | 按时间版本保存的历史文件备份 |
 
 ## 免责声明
 
